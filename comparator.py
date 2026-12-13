@@ -17,7 +17,7 @@ DYNAMIC_PRECISION_FACTOR = 0.5
 COLUMN_ALIAS_GROUPS = (
     ("basic", "basic salary", "basic pay", "bs"),
     ("employee id", "emp id", "empid", "employee number", "emp no"),
-    ("employee code", "emp code", "empl no", "employee no", "bio", "bio no", "staff code"),
+    ("employee code", "emp code", "empl no", "employee no", "bio", "bio no", "staff code","T NO"),
     ("employee name", "emp name", "empname", "name"),
     (" department ", " dept "),
     ("designation", "desig"),
