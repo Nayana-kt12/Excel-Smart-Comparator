@@ -12,11 +12,150 @@ from comparator import (
     filter_comparison_columns,
     generate_excel_report,
     values_equal,
+    calculate_dynamic_threshold,
 )
 from excel_reader import read_sheet_columns, read_sheet_with_detected_header
 
 
 class ColumnMappingTests(unittest.TestCase):
+    def test_payroll_basic_da_hra_are_compared_per_day_and_monthly(self):
+        first = pd.DataFrame({
+            "S.No": [1],
+            "Employee Code": ["E1"],
+            "Worked": [20],
+            "RATES | Basic": [577.88],
+            "RATES | DA": [107.31],
+            "RATES | HRA": [34.27],
+            "Basic + DA Earn": [13703.80],
+            "HRA Earn": [685.40],
+        })
+        second = pd.DataFrame({
+            "SR NO": [1],
+            "Employee Code": ["E1"],
+            "DAYS": [20],
+            "Basic": [600.00],
+            "DA": [107.31],
+            "HRA": [34.27],
+            "Basic [duplicate 2]": [12000.00],
+            "DA [duplicate 2]": [2146.20],
+            "HRA [duplicate 2]": [685.40],
+        })
+
+        result = compare_workbooks(
+            first,
+            second,
+            mapping={
+                "S.No": "SR NO",
+                "Employee Code": "Employee Code",
+                "Worked": "DAYS",
+                "RATES | Basic": "Basic",
+                "RATES | DA": "DA",
+                "RATES | HRA": "HRA",
+                "HRA Earn": "HRA [duplicate 2]",
+            },
+        )
+
+        side_by_side = result["side_by_side"]
+        self.assertIn("BASIC_GH_PER_DAY", side_by_side.columns)
+        self.assertIn("BASIC_CLIENT_PER_DAY", side_by_side.columns)
+        self.assertIn("BASIC_GH_MONTHLY", side_by_side.columns)
+        self.assertIn("BASIC_CLIENT_MONTHLY", side_by_side.columns)
+        self.assertIn("DA_GH_MONTHLY", side_by_side.columns)
+        self.assertIn("DA_CLIENT_MONTHLY", side_by_side.columns)
+        self.assertIn("HRA_GH_PER_DAY", side_by_side.columns)
+        self.assertIn("HRA_CLIENT_PER_DAY", side_by_side.columns)
+        self.assertIn("HRA_GH_MONTHLY", side_by_side.columns)
+        self.assertIn("HRA_CLIENT_MONTHLY", side_by_side.columns)
+        self.assertAlmostEqual(
+            side_by_side.loc[0, "BASIC_GH_MONTHLY"],
+            577.88 * 20,
+        )
+        self.assertAlmostEqual(
+            side_by_side.loc[0, "DA_GH_MONTHLY"],
+            107.31 * 20,
+        )
+        self.assertAlmostEqual(
+            side_by_side.loc[0, "DA_CLIENT_MONTHLY"],
+            2146.20,
+        )
+        self.assertNotIn("Basic_GH", side_by_side.columns)
+        self.assertNotIn("Basic [duplicate 2]_Client", side_by_side.columns)
+        self.assertFalse(
+            any("_DIFFERENCE_" in column for column in side_by_side.columns)
+        )
+
+        worksheet = load_workbook(
+            BytesIO(generate_excel_report(result))
+        )["comparision"]
+        headers = [cell.value for cell in worksheet[1]]
+        for column in (
+            "BASIC_GH_PER_DAY",
+            "BASIC_CLIENT_PER_DAY",
+            "BASIC_GH_MONTHLY",
+            "BASIC_CLIENT_MONTHLY",
+        ):
+            cell = worksheet.cell(row=2, column=headers.index(column) + 1)
+            self.assertEqual(cell.fill.fgColor.rgb[-6:], "FFD700")
+
+    def test_payroll_daily_column_does_not_map_to_monthly_duplicate(self):
+        first = pd.DataFrame(columns=["Basic", "DA", "HRA"])
+        second = pd.DataFrame(columns=[
+            "BASIC",
+            "BASIC [duplicate 2]",
+            "DA",
+            "DA [duplicate 2]",
+            "HRA",
+            "HRA [duplicate 2]",
+        ])
+
+        self.assertEqual(
+            build_column_mapping(first, second),
+            {
+                "Basic": "BASIC",
+                "DA": "DA",
+                "HRA": "HRA",
+            },
+        )
+
+    def test_grouped_payroll_duplicate_columns_are_hidden_in_report(self):
+        first = pd.DataFrame({
+            "Employee Code": ["E1"],
+            "Worked": [20],
+            "Basic": [100],
+            "Basic + DA Earn": [2000],
+        })
+        daily_header = "Paysheet for the month of Nov-2026 | BASIC"
+        monthly_header = (
+            "Paysheet for the month of Nov-2026 | BASIC [duplicate 2]"
+        )
+        second = pd.DataFrame({
+            "Employee Code": ["E1"],
+            "DAYS": [20],
+            daily_header: [100],
+            monthly_header: [2000],
+        })
+
+        result = compare_workbooks(
+            first,
+            second,
+            mapping={
+                "Employee Code": "Employee Code",
+                "Worked": "DAYS",
+                "Basic": daily_header,
+                "Basic + DA Earn": monthly_header,
+            },
+        )
+
+        self.assertIn("BASIC_GH_PER_DAY", result["side_by_side"].columns)
+        self.assertIn("BASIC_CLIENT_PER_DAY", result["side_by_side"].columns)
+        self.assertIn("BASIC_GH_MONTHLY", result["side_by_side"].columns)
+        self.assertIn("BASIC_CLIENT_MONTHLY", result["side_by_side"].columns)
+        self.assertNotIn(f"{daily_header}_Client", result["side_by_side"].columns)
+        self.assertNotIn(
+            f"{monthly_header}_Client",
+            result["side_by_side"].columns,
+        )
+
     def test_department_matches_dept(self):
         first = pd.DataFrame(columns=["Department"])
         second = pd.DataFrame(columns=["DEPT"])
@@ -85,6 +224,18 @@ class ColumnMappingTests(unittest.TestCase):
             },
         )
 
+    def test_employer_mlwf_maps_to_employer_contribution_not_employee_mlwf(self):
+        first = pd.DataFrame(columns=["Employer MLWF"])
+        second = pd.DataFrame(columns=[
+            "Employer Contribution | MLWF",
+            "Employee deduction | MLWF",
+        ])
+
+        self.assertEqual(
+            build_column_mapping(first, second),
+            {"Employer MLWF": ["Employer Contribution | MLWF"]},
+        )
+
     def test_repeated_fields_map_to_all_matching_grouped_headers(self):
         first = pd.DataFrame(columns=["Basic", "Basic [duplicate 2]"])
         second = pd.DataFrame(columns=[
@@ -140,7 +291,277 @@ class ColumnMappingTests(unittest.TestCase):
             )
         )
 
- 
+    def test_company_brand_matches_full_name_with_legal_suffix(self):
+        self.assertTrue(
+            values_equal(
+                "NMS FACILITIES SERVICES PVT LTD",
+                "NMS",
+            )
+        )
+        self.assertFalse(values_equal("NMS HOLDINGS", "NMS"))
+
+    def test_store_and_skilled_all_variants_match(self):
+        self.assertTrue(values_equal("STORE", "Stores"))
+        self.assertTrue(values_equal("Stores", "STORES"))
+        self.assertTrue(values_equal("SKILLED/ALL", "SKILLED"))
+        self.assertTrue(values_equal("Skilled / All", "skilled"))
+        self.assertFalse(values_equal("Managers", "Manager"))
+
+    def test_decimal_values_use_dynamic_threshold(self):
+        threshold_result = calculate_dynamic_threshold(
+            577.67754,
+            577.68400,
+        )
+        self.assertEqual(threshold_result["status"], "Mismatch")
+        self.assertAlmostEqual(
+            threshold_result["absolute_difference"],
+            0.006460000000013691,
+        )
+        self.assertGreater(threshold_result["threshold"], 0)
+        self.assertIn("precision allowance", threshold_result["derivation"])
+        configurable_result = calculate_dynamic_threshold(
+            577.67754,
+            577.68400,
+            relative_tolerance=0.01,
+            precision_factor=0.5,
+        )
+        self.assertEqual(
+            configurable_result["status"],
+            "Matched Within Threshold",
+        )
+
+        first = pd.DataFrame({
+            "Emp Code": ["A1"],
+            "Amount": [1.0],
+        })
+        second = pd.DataFrame({
+            "Emp Code": ["A1"],
+            "Amount": [1.000000001],
+        })
+
+        result = compare_workbooks(
+            first,
+            second,
+            mapping={
+                "Emp Code": "Emp Code",
+                "Amount": "Amount",
+            },
+        )
+
+        difference = result["rows"].iloc[0]["Difference: Amount | Amount"]
+        self.assertIsInstance(difference, float)
+        self.assertEqual(
+            result["rows"].iloc[0]["Comparison Status: Amount | Amount"],
+            "Matched Within Threshold",
+        )
+        self.assertGreater(
+            result["rows"].iloc[0]["Dynamically Calculated Threshold: Amount | Amount"],
+            0,
+        )
+
+    def test_dynamic_threshold_mismatches_large_decimal_difference(self):
+        first = pd.DataFrame({
+            "Emp Code": ["A1"],
+            "Amount": [1000.25678],
+        })
+        second = pd.DataFrame({
+            "Emp Code": ["A1"],
+            "Amount": [1000.25800],
+        })
+
+        result = compare_workbooks(
+            first,
+            second,
+            mapping={
+                "Emp Code": "Emp Code",
+                "Amount": "Amount",
+            },
+        )
+
+        row = result["rows"].iloc[0]
+        self.assertEqual(
+            row["Comparison Status: Amount | Amount"],
+            "Mismatch",
+        )
+        self.assertGreater(
+            row["Absolute Difference: Amount | Amount"],
+            row["Dynamically Calculated Threshold: Amount | Amount"],
+        )
+
+    def test_source_two_decimal_precision_matches_client_fractional_value(self):
+        first = pd.DataFrame({
+            "Emp Code": ["A1"],
+            "Basic": [577.88],
+        })
+        second = pd.DataFrame({
+            "Emp Code": ["A1"],
+            "BASIC": [577.8846153846154],
+        })
+
+        result = compare_workbooks(
+            first,
+            second,
+            mapping={
+                "Emp Code": "Emp Code",
+                "Basic": "BASIC",
+            },
+        )
+
+        row = result["rows"].iloc[0]
+        self.assertEqual(
+            row["Comparison Status: Basic | BASIC"],
+            "Matched Within Threshold",
+        )
+        self.assertEqual(
+            row["Dynamically Calculated Threshold: Basic | BASIC"],
+            0.005,
+        )
+
+        report_bytes = generate_excel_report(result)
+        workbook = load_workbook(BytesIO(report_bytes))
+        side_sheet = workbook["comparision"]
+        headers = [cell.value for cell in side_sheet[1]]
+        for header in ("Basic_GH", "BASIC_Client"):
+            column = headers.index(header) + 1
+            self.assertIsNone(side_sheet.cell(row=2, column=column).fill.fill_type)
+
+    def test_reported_basic_variants_are_white_when_within_threshold(self):
+        first = pd.DataFrame({
+            "Emp Code": ["A1", "A2", "A3"],
+            "Basic": [577.88, 538.85, 632.69],
+        })
+        second = pd.DataFrame({
+            "Emp Code": ["A1", "A2", "A3"],
+            "BASIC": [
+                577.8846153846154,
+                538.8461538461538,
+                632.6923076923077,
+            ],
+        })
+
+        result = compare_workbooks(
+            first,
+            second,
+            mapping={
+                "Emp Code": "Emp Code",
+                "Basic": "BASIC",
+            },
+        )
+
+        report_bytes = generate_excel_report(result)
+        workbook = load_workbook(BytesIO(report_bytes))
+        side_sheet = workbook["comparision"]
+        headers = [cell.value for cell in side_sheet[1]]
+
+        for excel_row in range(2, 5):
+            for header in ("Basic_GH", "BASIC_Client"):
+                column = headers.index(header) + 1
+                self.assertIsNone(
+                    side_sheet.cell(row=excel_row, column=column).fill.fill_type
+                )
+
+    def test_threshold_match_is_not_yellow_in_excel_report(self):
+        first = pd.DataFrame({
+            "Emp Code": ["A1"],
+            "Amount": [1000.25678],
+        })
+        second = pd.DataFrame({
+            "Emp Code": ["A1"],
+            "Amount": [1000.256781],
+        })
+
+        result = compare_workbooks(
+            first,
+            second,
+            mapping={
+                "Emp Code": "Emp Code",
+                "Amount": "Amount",
+            },
+        )
+        self.assertEqual(
+            result["rows"].iloc[0]["Comparison Status: Amount | Amount"],
+            "Matched Within Threshold",
+        )
+
+        report_bytes = generate_excel_report(result)
+        workbook = load_workbook(BytesIO(report_bytes))
+
+        row_sheet = workbook["Row Comparison"]
+        status_column = next(
+            index
+            for index, cell in enumerate(row_sheet[1], start=1)
+            if cell.value == "Comparison Status: Amount | Amount"
+        )
+        self.assertIsNone(
+            row_sheet.cell(row=2, column=status_column).fill.fill_type
+        )
+
+        side_sheet = workbook["comparision"]
+        headers = [cell.value for cell in side_sheet[1]]
+        for header in ("Amount_GH", "Amount_Client"):
+            column = headers.index(header) + 1
+            self.assertIsNone(side_sheet.cell(row=2, column=column).fill.fill_type)
+
+    def test_numeric_employee_id_does_not_use_dynamic_threshold(self):
+        first = pd.DataFrame({
+            "Emp Code": ["A1"],
+            "Employee ID": [1001],
+            "Name": ["Alex"],
+        })
+        second = pd.DataFrame({
+            "Emp Code": ["A1"],
+            "Employee ID": [1002],
+            "Name": ["Alex"],
+        })
+
+        result = compare_workbooks(
+            first,
+            second,
+            mapping={
+                "Emp Code": "Emp Code",
+                "Employee ID": "Employee ID",
+                "Name": "Name",
+            },
+        )
+
+        row = result["rows"].iloc[0]
+        self.assertEqual(
+            row["Comparison Status: Employee ID | Employee ID"],
+            "Mismatch",
+        )
+        self.assertEqual(
+            row["Dynamically Calculated Threshold: Employee ID | Employee ID"],
+            "Not applicable",
+        )
+
+    def test_company_abbreviation_does_not_get_difference_highlighting(self):
+        first = pd.DataFrame({
+            "Emp Code": ["A1"],
+            "Contractor": ["NMS FACILITIES SERVICES PVT LTD"],
+        })
+        second = pd.DataFrame({
+            "BIO NO.": ["A1"],
+            "CONTRACT": ["NMS"],
+        })
+        result = compare_workbooks(
+            first,
+            second,
+            mapping={
+                "Emp Code": "BIO NO.",
+                "Contractor": "CONTRACT",
+            },
+        )
+
+        self.assertEqual(
+            result["rows"].iloc[0]["Difference: Contractor | CONTRACT"],
+            "Matched",
+        )
+        worksheet = load_workbook(
+            BytesIO(generate_excel_report(result))
+        )["comparision"]
+        self.assertIsNone(worksheet["C2"].fill.fill_type)
+        self.assertIsNone(worksheet["D2"].fill.fill_type)
+
 
     def test_employee_code_matches_bio_number(self):
         first = pd.DataFrame(columns=["Employee Code"])
@@ -266,6 +687,41 @@ class ColumnMappingTests(unittest.TestCase):
                 summary_report.iloc[0]["Second workbook columns"],
                 3,
             )
+
+    def test_report_removes_serial_number_columns(self):
+        first = pd.DataFrame({
+            "S. No.": [1, 2],
+            "Emp Code": ["A1", "A2"],
+            "Basic": [651.12, 788.19],
+        })
+        second = pd.DataFrame({
+            "SR. No.": [1, 2],
+            "BIO NO.": ["A1", "A2"],
+            "BASIC": [651, 788],
+        })
+        result = compare_workbooks(
+            first,
+            second,
+            mapping={
+                "S. No.": "SR. No.",
+                "Emp Code": "BIO NO.",
+                "Basic": "BASIC",
+            },
+        )
+        report_bytes = generate_excel_report(result)
+
+        worksheet = load_workbook(BytesIO(report_bytes))["comparision"]
+        headers = [cell.value for cell in worksheet[1]]
+        self.assertNotIn("S. No._GH", headers)
+        self.assertNotIn("SR. No._Client", headers)
+        self.assertIn("Emp Code_GH", headers)
+        self.assertIn("BIO NO._Client", headers)
+        for excel_row in (2, 3):
+            for header in ("Basic_GH", "BASIC_Client"):
+                column = headers.index(header) + 1
+                self.assertIsNone(
+                    worksheet.cell(row=excel_row, column=column).fill.fill_type
+                )
 
     def test_unmatched_rows_use_source_colors_without_source_tabs(self):
         first = pd.DataFrame({

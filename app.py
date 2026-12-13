@@ -7,6 +7,7 @@ from io import BytesIO
 
 import streamlit as st
 import pandas as pd
+from botocore.exceptions import BotoCoreError, ClientError
 
 from comparator import (
     compare_workbooks,
@@ -315,40 +316,38 @@ if old_file is not None and new_file is not None:
         mapping_key = (
             f"claude_mapping_{file_hash}_{sheet1}_{sheet2}"
         )
-        result_key = f"{mapping_key}_excluding-doj-esic-uan-v2"
+        result_key = f"{mapping_key}_excluding-doj-esic-uan-v3"
+        ai_config_hash = hashlib.sha256(
+            f"{model_id.strip()}\0{region.strip()}".encode("utf-8")
+        ).hexdigest()[:12]
+        ai_mapping_key = f"{mapping_key}_ai_{ai_config_hash}"
+        ai_error_key = f"{ai_mapping_key}_error"
 
         # Clear AI mapping if Bedrock is disabled
         if not use_bedrock:
-
-            st.session_state.pop(
-                mapping_key,
-                None
-            )
+            for key in list(st.session_state):
+                if key.startswith(f"{mapping_key}_ai_"):
+                    st.session_state.pop(key, None)
 
         # --------------------------------------------------
         # CLAUDE AI MAPPING
         # --------------------------------------------------
 
         if use_bedrock:
-
             st.info(
-                "Claude Sonnet AI will analyze column names "
-                "and identify abbreviations and equivalent fields."
+                "Claude Sonnet automatically analyzes column names "
+                "for abbreviations and equivalent fields."
             )
 
-            if st.button(
-                "Suggest column matches with Claude Sonnet",
-                type="primary",
-                use_container_width=True
+            if (
+                ai_mapping_key not in st.session_state
+                and ai_error_key not in st.session_state
             ):
-
                 try:
-
                     with st.spinner(
                         "Claude Sonnet is analyzing column names..."
                     ):
-
-                        ai_mapping = suggest_column_mapping(
+                        st.session_state[ai_mapping_key] = suggest_column_mapping(
                             old_columns=list(df1.columns),
                             new_columns=list(df2.columns),
                             model_id=model_id.strip(),
@@ -356,31 +355,27 @@ if old_file is not None and new_file is not None:
                             df_old=df1,
                             df_new=df2
                         )
+                except (BotoCoreError, ClientError, ValueError) as e:
+                    st.session_state[ai_error_key] = str(e)
 
-                        st.session_state[mapping_key] = ai_mapping
-
-                    st.success(
-                        f"Claude identified {len(ai_mapping)} column matches."
-                    )
-
-                except Exception as e:
-
-                    st.session_state.pop(
-                        mapping_key,
-                        None
-                    )
-
-                    st.error(
-                        f"Claude Bedrock error: {e}"
-                    )
+            if ai_error_key in st.session_state:
+                st.error(
+                    f"Claude Bedrock error: {st.session_state[ai_error_key]}"
+                )
+            else:
+                ai_mapping = st.session_state[ai_mapping_key]
+                st.caption(
+                    f"Claude identified {len(ai_mapping)} column matches."
+                )
 
         # --------------------------------------------------
         # AUTOMATIC + AI MAPPING
         # --------------------------------------------------
 
-        ai_mapping = st.session_state.get(
-            mapping_key,
-            {}
+        ai_mapping = (
+            st.session_state.get(ai_mapping_key, {})
+            if use_bedrock
+            else {}
         )
 
         auto_mapping = build_column_mapping(
@@ -484,6 +479,18 @@ if old_file is not None and new_file is not None:
             for _, column in column_mapping_pairs(effective_mapping)
             if column is not None
         }
+        unmatched_columns = [
+            column for column in df2.columns if column not in mapped_columns
+        ]
+        unmatched_column_widget_key = (
+            f"{mapping_key}_unmatched_second_column"
+        )
+        if (
+            unmatched_column_widget_key in st.session_state
+            and st.session_state[unmatched_column_widget_key]
+            not in unmatched_columns
+        ):
+            st.session_state.pop(unmatched_column_widget_key)
 
         st.session_state[manual_mapping_key] = manual_mapping
         for old_column, widget_key in second_column_widget_keys.items():
@@ -558,24 +565,30 @@ if old_file is not None and new_file is not None:
                         else "Automatic matching"
                     )
 
-        for column in df2.columns:
-            if column not in mapped_columns:
-                with st.container(border=True):
-                    cells = st.columns([3, 3, 2, 2])
-                    cells[0].write("No match found")
-                    cells[1].write(str(column))
-                    cells[2].write("Unmatched")
-                    cells[3].write("Automatic matching")
+        if unmatched_columns:
+            with st.container(border=True):
+                cells = st.columns([3, 3, 2, 2])
+                cells[0].text("-")
+                cells[1].selectbox(
+                    "Unmatched second-workbook columns",
+                    options=unmatched_columns,
+                    format_func=str,
+                    label_visibility="collapsed",
+                    key=unmatched_column_widget_key,
+                )
+                cells[2].write("Unmatched")
+                cells[3].write("Automatic matching")
 
         result_key = (
-            f"{mapping_key}_excluding-doj-esic-uan-v2_"
+            f"{mapping_key}_excluding-doj-esic-uan-v3_"
             f"{hashlib.sha256(repr(effective_mapping).encode('utf-8')).hexdigest()[:12]}"
         )
 
         st.caption(
-            "The dropdown in the second-workbook column lists all columns "
-            "from that workbook. Selecting an already-mapped column moves "
-            "that match. Review the mapping before generating the report."
+            "For an unmatched first-workbook column, its dropdown lists all "
+            "second-workbook columns; selecting one moves that match. The "
+            "'-' row groups second-workbook columns that have no match. "
+            "Review the mapping before generating the report."
         )
 
         # --------------------------------------------------

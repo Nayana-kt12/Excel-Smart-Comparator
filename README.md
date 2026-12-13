@@ -4,8 +4,8 @@ A Streamlit application to compare any two Excel workbooks/sheets and export a n
 
 ## Features
 - Upload two Excel files and choose a worksheet from each. The app detects header rows in the first 20 rows, including sheets with title rows above their headers, and recommends the second workbook sheet with the most matching column headers.
-- Map columns using Anthropic Claude Sonnet through AWS Bedrock (optional), with normalized-name, alias, and initialism matching as a fallback.
-- Display columns that do not have a counterpart as **No match found**.
+- Automatically map columns using Anthropic Claude Sonnet through AWS Bedrock (optional), with normalized-name, alias, and initialism matching as a fallback.
+- Group second-workbook-only columns in one row with a `-` first-workbook cell and a dropdown of the unmatched columns.
 - Resolve unmatched columns directly in the mapping table using a dropdown in the second-workbook column cell; it lists all columns from the second workbook.
 - Match rows automatically:
   - If both sheets have a common ID-like column, use that ID as the authoritative row key.
@@ -44,7 +44,7 @@ $env:AWS_DEFAULT_REGION="us-east-1"
 If your organization uses temporary credentials, also set `AWS_SESSION_TOKEN`. Alternatively, configure `aws configure`, use an AWS profile, or run the app on an IAM role with Bedrock permissions.
 
 3. Ensure the identity has permission for `bedrock:InvokeModel` / `bedrock:InvokeModelWithResponseStream` as required by your environment. The app uses the Bedrock Runtime `Converse` API.
-4. In the sidebar, enable Claude Sonnet and enter a model ID or inference profile enabled in your account and region. The app uses the Bedrock Runtime `Converse` API; it does not call the Anthropic API directly.
+4. In the sidebar, enable Claude Sonnet and enter a model ID or inference profile enabled in your account and region. Claude analyzes each workbook/sheet pair automatically and caches its result for the current session, so Streamlit reruns do not repeatedly invoke Bedrock. The app uses the Bedrock Runtime `Converse` API; it does not call the Anthropic API directly.
 
 **Security:** Do not paste AWS access keys into the app or commit them to source control. Credentials are read by boto3 from the standard AWS credential chain.
 
@@ -53,8 +53,8 @@ If your organization uses temporary credentials, also set `AWS_SESSION_TOKEN`. A
 - The application treats a common ID column as the strongest key. It does not silently pair different IDs just because other fields look similar.
 - Common employee code headers such as `Employee Code`, `Emp Code`, and `BIO NO.` are treated as row keys.
 - If no common ID column is detected, unique matches on a mapped employee-name column are paired first; duplicate names are not used as keys. Remaining rows are matched by similarity across mapped columns. The threshold is adjustable in the UI.
-- Exact normalized names are matched first. Common aliases such as `Department`/`DEPT`, `Basic`/`BS`, `Employee Name`/`Name`, and initialisms of multiword headers are matched automatically when unambiguous.
-- When column names differ semantically beyond those aliases, use the Claude Sonnet suggestion button. Review the mapping shown in the UI before generating the report.
+- Exact normalized names are matched first. Common aliases such as `Department`/`DEPT`, `Basic`/`BS`, `Employee Name`/`Name`, `Employer MLWF`/`Employer Contribution | MLWF`, and initialisms of multiword headers are matched automatically when unambiguous.
+- When enabled, Claude Sonnet automatically suggests matches for column names that differ semantically beyond the built-in aliases. Review the mapping shown in the UI before generating the report.
 - For any first-workbook column marked **No match found**, select a second-workbook column from its dropdown or leave it unmatched. Selecting an already-mapped column moves that mapping to the selected pair. Second-only columns remain read-only.
 - For numerical fields, differences are calculated only when both values are numeric. Text/category mismatches are marked **No match found**.
 - A value missing from one side is displayed as **No match found** in the report.
